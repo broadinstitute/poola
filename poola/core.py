@@ -386,12 +386,14 @@ def get_empirical_gene_pval(gene_zscore, null_distribution):
 # WARNING: Written by an LLM to utilize a closed integral for faster CDF/SF calculation. Tested to confirm that it
 # produces the same values as the old method.
 def p_value_with_kde(kde):
-    """Produce a function which calculates a p-value from the 1D gaussian_kde, evaluated at a scalar or array."""
+    """Produce a function which calculates p-values from the 1D gaussian_kde, evaluated at a scalar or array."""
     bandwidth = np.sqrt(kde.covariance[0, 0])
     centers = kde.dataset[0]
     weights = kde.weights
     def p_value(gene_zscores):
-        """Calculate p-value from a 1D gaussian_kde, evaluated at scalar or array gene_zscores."""
+        """
+        Calculate p-value from a 1D gaussian_kde, evaluated at scalar or array `gene_zscores`. Returns a 1D numpy array.
+        """
         gene_zscores = np.atleast_1d(gene_zscores)
         # For all z-scores, calculate distance from every kernel in the Gaussian KDE
         kernel_deviations = (gene_zscores[:, None] - centers[None, :]) / bandwidth
@@ -408,9 +410,9 @@ def p_value_with_kde(kde):
 def get_empirical_gene_pvals(gene_zscores, null_distribution):
     """
     Calculates the p-value for many gene z-scores using a distribution of pseudogene z-scores
-    gene_zscores: array, gene-level z-scores |
+    gene_zscores: Series, gene-level z-scores |
     null_distribution: gaussian_kde, scipy distribution of pseudogene z-scores |
-    returns: float, gene p-value
+    returns: Series, gene p-values
     """
     if null_distribution is None:
         return pd.Series(np.nan, index=gene_zscores.index)
