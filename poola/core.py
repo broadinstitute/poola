@@ -6,8 +6,8 @@
 __all__ = ['lognorm', 'lognorm_columns', 'filter_pdna', 'calculate_lfcs', 'get_condition', 'average_replicate_lfcs',
            'group_pseudogenes', 'get_annotated_lfcs', 'get_control_lfcs', 'get_neg_ctl_z_score', 'scale_lfcs',
            'annotate_guide_lfcs', 'aggregate_gene_lfcs', 'get_null_distributions', 'get_empirical_gene_pval',
-           'aggregate_gene_lfcs_empirical', 'get_hypergeometric_pval', 'apply_parallel',
-           'aggregate_gene_lfcs_hypergeometric', 'get_roc_aucs']
+           'p_value_with_kde', 'get_empirical_gene_pvals', 'aggregate_gene_lfcs_empirical', 'get_hypergeometric_pval',
+           'apply_parallel', 'aggregate_gene_lfcs_hypergeometric', 'get_roc_aucs']
 
 # %% ../00_core.ipynb 2
 import numpy as np
@@ -382,11 +382,46 @@ def get_empirical_gene_pval(gene_zscore, null_distribution):
     ha_greater = null_distribution.integrate_box_1d(gene_zscore, np.inf)
     strongest_p_val = np.min([ha_less, ha_greater])
     return strongest_p_val
-    
+
+# WARNING: Written by an LLM to utilize a closed integral for faster CDF/SF calculation. Tested to confirm that it
+# produces the same values as the old method.
+def p_value_with_kde(kde):
+    """Produce a function which calculates a p-value from the 1D gaussian_kde, evaluated at a scalar or array."""
+    bandwidth = np.sqrt(kde.covariance[0, 0])
+    centers = kde.dataset[0]
+    weights = kde.weights
+    def p_value(gene_zscores):
+        """Calculate p-value from a 1D gaussian_kde, evaluated at scalar or array gene_zscores."""
+        gene_zscores = np.atleast_1d(gene_zscores)
+        # For all z-scores, calculate distance from every kernel in the Gaussian KDE
+        kernel_deviations = (gene_zscores[:, None] - centers[None, :]) / bandwidth
+        # Find the probability on either side of the z-score, for every kernel
+        near = scipy.special.ndtr(-np.abs(kernel_deviations))
+        far = 1.0 - near
+        # Use every kernel's probabilities to get the AUC on both sides of each z-score
+        ha_less = np.where(kernel_deviations < 0, near, far) @ weights
+        ha_greater = np.where(kernel_deviations < 0, far, near) @ weights
+        # Pick the more significant value; clamp between 0 and 1 to correct floating point errors
+        return np.clip(np.minimum(ha_less, ha_greater), 0, 1.0)
+    return p_value
+
+def get_empirical_gene_pvals(gene_zscores, null_distribution):
+    """
+    Calculates the p-value for many gene z-scores using a distribution of pseudogene z-scores
+    gene_zscores: array, gene-level z-scores |
+    null_distribution: gaussian_kde, scipy distribution of pseudogene z-scores |
+    returns: float, gene p-value
+    """
+    if null_distribution is None:
+        return pd.Series(np.nan, index=gene_zscores.index)
+    get_p_value = p_value_with_kde(null_distribution)
+    p_vals = get_p_value(gene_zscores.to_numpy().ravel())    # Switch to numpy array for vectorization
+    return pd.Series(p_vals, index=gene_zscores.index)       # Back to pandas
+
 def aggregate_gene_lfcs_empirical(lfcs, gene_col, condition_col='condition', pseudogene_lfcs=None, average_cols=None, zscore_cols=None):
     """
     Aggregate log-fold changes at the gene level
-    
+
     lfcs: dataframe, scores with annotations |
     pseudogene_lfcs: dataframe, pseudogene scores with pseudogene annotations --> will only calculate p-values and FDRs if provided |
     gene_col: str, column which uniquely identifies a gene |
@@ -409,17 +444,20 @@ def aggregate_gene_lfcs_empirical(lfcs, gene_col, condition_col='condition', pse
                                .agg(aggs)
                                .rename({condition_col: 'n_guides'}, axis=1)
                                .reset_index())
-    
+
     for col in zscore_cols:
         agg_lfcs[col] = agg_lfcs[col]/np.sqrt(agg_lfcs['n_guides'])
         if pseudogene_lfcs is not None:
             agg_pseudogene_lfcs[col] = agg_pseudogene_lfcs[col]/np.sqrt(agg_pseudogene_lfcs['n_guides'])
             null_distribution_map = get_null_distributions(pseudogene_lfcs, col, condition_col)
-            
+
             agg_lfcs[col + '_p_value'] = agg_lfcs.groupby(condition_col)[col].transform(
-                lambda condition: condition.map(lambda z: get_empirical_gene_pval(z, null_distribution_map[condition.name]))
+                lambda condition: get_empirical_gene_pvals(
+                    condition,
+                    null_distribution_map[condition.name]
+                )
             )
-        
+
             agg_lfcs[col + '_fdr'] = (agg_lfcs.groupby(condition_col)
                                       [col + '_p_value']
                                       .transform(lambda x: multipletests(x, method='fdr_bh')[1]))
