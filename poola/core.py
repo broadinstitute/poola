@@ -403,8 +403,8 @@ def p_value_with_kde(kde):
         # Use every kernel's probabilities to get the AUC on both sides of each z-score
         ha_less = np.where(kernel_deviations < 0, near, far) @ weights
         ha_greater = np.where(kernel_deviations < 0, far, near) @ weights
-        # Pick the more significant value; clamp between 0 and 1 to correct floating point errors
-        return np.clip(np.minimum(ha_less, ha_greater), 0, 1.0)
+        # Pick the more significant value; multiply by 2; clamp between 0 and 1 to correct floating point errors
+        return np.clip(np.minimum(ha_less, ha_greater)*2, 0, 1.0)
     return p_value
 
 def get_empirical_gene_pvals(gene_zscores, null_distribution):
@@ -451,7 +451,7 @@ def aggregate_gene_lfcs_empirical(lfcs, gene_col, condition_col='condition', pse
         agg_lfcs[col] = agg_lfcs[col]/np.sqrt(agg_lfcs['n_guides'])
         if pseudogene_lfcs is not None:
             agg_pseudogene_lfcs[col] = agg_pseudogene_lfcs[col]/np.sqrt(agg_pseudogene_lfcs['n_guides'])
-            null_distribution_map = get_null_distributions(pseudogene_lfcs, col, condition_col)
+            null_distribution_map = get_null_distributions(agg_pseudogene_lfcs, col, condition_col)
 
             agg_lfcs[col + '_p_value'] = agg_lfcs.groupby(condition_col)[col].transform(
                 lambda condition: get_empirical_gene_pvals(
@@ -515,7 +515,7 @@ def aggregate_gene_lfcs_hypergeometric(lfcs, gene_col, condition_col='condition'
         lfcs['descending_ranks'] = lfcs.groupby(condition_col)[col].rank(method='first', ascending=False)
         lfcs['within-gene asc ranks'] = (lfcs.groupby([condition_col,gene_col])[col].rank(method='first', ascending=True))
         lfcs['within-gene desc ranks'] = (lfcs.groupby([condition_col,gene_col])[col].rank(method='first', ascending=False))
-        lfcs['total_guides'] = np.max(lfcs['ascending_ranks'])
+        lfcs['total_guides'] = lfcs.groupby(condition_col)['ascending_ranks'].transform('max')
         col_hyp_pval = pd.DataFrame(apply_parallel(lfcs.groupby([condition_col, gene_col]), get_hypergeometric_pval))
         col_hyp_pval.columns = [condition_col, gene_col, col+'_ascending_construct_ranks',col+'_descending_construct_ranks',col+'_hypergeometric_test_avg_pval']
         agg_lfcs = pd.merge(agg_lfcs, col_hyp_pval, on=[condition_col, gene_col])
